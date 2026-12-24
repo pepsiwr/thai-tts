@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>ข้อความเป็นเสียง</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anuphan:wght@400;600;700&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#141213);--ink:light-dark(#1a1516,#f6f0f0);--soft:light-dark(#6a5f61,#b3a7a9);--line:light-dark(#d9d0d1,#3b3436);--field:light-dark(#f7f3f3,#201c1d);--red:#d0202e;--err:light-dark(#b01522,#ff8b93)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Anuphan,"Noto Sans Thai",Thonburi,sans-serif}
+header,main{max-width:720px;margin:auto;padding:16px}
+header{display:flex;justify-content:space-between;align-items:center;padding-bottom:0}
+h1{font-size:28px;line-height:1.2;margin:0}
+h2{font-size:19px;margin:0 0 4px}
+p{margin:0 0 12px}
+label{font-weight:600}
+button,input,select,textarea,.btn{font:inherit;color:inherit;border:1px solid var(--line);border-radius:10px;background:var(--field);min-height:48px;padding:10px 14px}
+textarea{display:block;width:100%;height:42vh;min-height:200px;resize:vertical;line-height:1.75}
+input:not([type=range]),select{width:100%}
+input[type=range]{width:100%;height:44px;padding:0;border:0;background:none;accent-color:var(--red)}
+button,.btn{cursor:pointer;font-weight:600;text-align:center;text-decoration:none}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+.go{width:100%;background:var(--red);border-color:var(--red);color:#fff;font-size:18px;min-height:56px}
+.meta{display:flex;justify-content:space-between;gap:12px;color:var(--soft);font-size:14px;margin:6px 0 16px}
+.meta button{all:unset;cursor:pointer;color:var(--ink);text-decoration:underline;padding:6px 0}
+.meta button:focus-visible{outline:3px solid var(--red)}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:16px}
+#status{min-height:26px;margin:12px 0}
+#status.err{color:var(--err);font-weight:600}
+#keybox{background:var(--field);border-radius:14px;padding:16px;margin-bottom:20px}
+#keybox input{background:var(--bg);margin:6px 0 12px}
+#keybox .grid{margin:0}
+#result canvas{display:block;width:100%;height:96px}
+#result audio{width:100%;margin:12px 0}
+small{color:var(--soft);font-size:14px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><h1>ข้อความเป็นเสียง</h1><button id="keyBtn" type="button">API key</button></header>
+<main>
+  <form id="keybox" hidden>
+    <h2>ใส่ Google API key</h2>
+    <p><small>เก็บไว้ในเบราว์เซอร์เครื่องนี้เท่านั้น และส่งไปที่ Google โดยตรงเพื่อสร้างเสียง</small></p>
+    <label for="apiKey">API key</label>
+    <input id="apiKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="grid"><button id="saveKey">บันทึก</button><button id="clearKey" type="button">ลบ key</button></div>
+  </form>
+
+  <label for="text">ข้อความ</label>
+  <textarea id="text" placeholder="พิมพ์หรือวางข้อความที่นี่ ขึ้นย่อหน้าใหม่เมื่ออยากให้เว้นจังหวะ"></textarea>
+  <div class="meta"><span id="count"></span><button id="clearText" type="button">ล้างข้อความ</button></div>
+
+  <div class="grid">
+    <div><label for="voice">เสียง</label><select id="voice"><option>th-TH-Neural2-C</option></select></div>
+    <div><label for="rate">ความเร็ว <span id="rateOut"></span></label><input id="rate" type="range" min="0.7" max="1.4" step="0.05" value="1"></div>
+  </div>
+
+  <button id="go" class="go" type="button">สร้างเสียง</button>
+  <p id="status" role="status"></p>
+
+  <section id="result" hidden>
+    <canvas id="wave" aria-hidden="true"></canvas>
+    <audio id="player" controls></audio>
+    <div class="grid"><a id="download" class="btn">ดาวน์โหลด MP3</a><button id="share" type="button">แชร์ไฟล์</button></div>
+  </section>
+</main>
+<script src="lame.min.js"></script>
+<script>
+{
+const API = 'https://texttospeech.googleapis.com/v1/';
+const MAX_BYTES = 4500;          // API รับได้ 5,000 bytes; อักษรไทย 1 ตัว = 3 bytes
+const SAMPLE_RATE = 24000;
+const GAP = SAMPLE_RATE * 0.3;   // เงียบ 0.3 วินาทีระหว่างท่อน
+const $ = id => document.getElementById(id);
+const bytes = s => new TextEncoder().encode(s).length;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const store = {
+  get(k) { try { return localStorage.getItem('tts.' + k) || ''; } catch { return ''; } },
+  set(k, v) { try { v ? localStorage.setItem('tts.' + k, v) : localStorage.removeItem('tts.' + k); } catch {} },
+};
+let key = store.get('key'), file = null, url = '';
+
+class ApiError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+
+async function call(path, body) {
+  for (let attempt = 0; ; attempt++) {
+    const r = await fetch(API + path, {
+      method: body ? 'POST' : 'GET',
+      headers: { 'X-Goog-Api-Key': key, ...(body && { 'Content-Type': 'application/json' }) },
+      body: body && JSON.stringify(body),
+    });
+    if (r.ok) return r.json();
+    if ([429, 500, 502, 503, 504].includes(r.status) && attempt < 4) { await sleep(1000 * 2 ** attempt); continue; }
+    const e = await r.json().catch(() => null);
+    throw new ApiError(r.status, e?.error?.message || 'HTTP ' + r.status);
+  }
+}
+
+// ตัดที่ย่อหน้า > ท้ายประโยค > เว้นวรรค ไม่ตัดกลางคำ
+function split(text, limit = MAX_BYTES) {
+  const out = [];
+  text = text.trim();
+  while (bytes(text) > limit) {
+    let n = 0, size = 0;
+    for (const ch of text) { size += bytes(ch); if (size > limit) break; n += ch.length; }
+    const win = text.slice(0, n);
+    const ends = re => [...win.matchAll(re)].map(m => m.index + m[0].length);
+    let cut = 0;
+    for (const re of [/\n+/g, /[.!?…]\s+|ๆ\s+/g, /\s+/g]) {
+      cut = ends(re).filter(c => c >= n / 3).pop() || 0;
+      if (cut) break;
+    }
+    cut ||= ends(/\s+/g).pop();
+    if (!cut) throw new Error(`มีข้อความติดกันยาวเกินไป กรุณาเพิ่มเว้นวรรคแถว “${text.slice(0, 30)}…”`);
+    out.push(text.slice(0, cut).trim());
+    text = text.slice(cut).trim();
+  }
+  if (text) out.push(text);
+  return out;
+}
+
+// อ่าน PCM จาก WAV ที่ Google ส่งกลับ
+function pcm(base64) {
+  const b = Uint8Array.from(atob(base64), c => c.charCodeAt(0)), v = new DataView(b.buffer);
+  for (let p = 12; p + 8 <= b.length;) {
+    const id = String.fromCharCode(...b.subarray(p, p + 4)), len = v.getUint32(p + 4, true);
+    if (id === 'data') {
+      const end = Math.min(p + 8 + len, b.length);
+      return new Int16Array(b.slice(p + 8, end - (end - p) % 2).buffer);
+    }
+    p += 8 + len + len % 2;
+  }
+  throw new Error('อ่านไฟล์เสียงจาก Google ไม่ได้');
+}
+
+async function synth(text, voice, speakingRate) {
+  try {
+    const r = await call('text:synthesize', {
+      input: { text }, voice: { languageCode: 'th-TH', name: voice },
+      audioConfig: { audioEncoding: 'LINEAR16', sampleRateHertz: SAMPLE_RATE, speakingRate },
+    });
+    return [pcm(r.audioContent)];
+  } catch (e) {
+    // ประโยคไทยที่ไม่มีเครื่องหมายจบอาจยาวเกินที่ API รับ: แบ่งครึ่งแล้วลองใหม่
+    if (e.status !== 400 || !/too long/i.test(e.message) || bytes(text) <= 200) throw e;
+    const all = [];
+    for (const part of split(text, Math.floor(bytes(text) / 2) + 3)) all.push(...await synth(part, voice, speakingRate));
+    return all;
+  }
+}
+
+async function encode(parts) {
+  const enc = new lamejs.Mp3Encoder(1, SAMPLE_RATE, 96), out = [];
+  for (const [i, part] of parts.entries()) {
+    if (i) out.push(enc.encodeBuffer(new Int16Array(GAP)));
+    for (let p = 0; p < part.length; p += 1152 * 200) {
+      out.push(enc.encodeBuffer(part.subarray(p, p + 1152 * 200)));
+      await sleep(0);
+    }
+  }
+  out.push(enc.flush());
+  return new Blob(out, { type: 'audio/mpeg' });
+}
+
+function draw(parts) {
+  const c = $('wave'), w = c.clientWidth, h = c.clientHeight, d = devicePixelRatio || 1, g = c.getContext('2d');
+  c.width = w * d; c.height = h * d; g.scale(d, d); g.fillStyle = '#d0202e';
+  const total = parts.reduce((n, p) => n + p.length, 0), bars = Math.floor(w / 5), step = total / bars;
+  const peaks = new Float32Array(bars);
+  let at = 0;
+  for (const p of parts) for (let i = 0; i < p.length; i += 16) {
+    const b = Math.min(bars - 1, Math.floor((at + i) / step)); peaks[b] = Math.max(peaks[b], Math.abs(p[i]));
+    if (i + 16 >= p.length) at += p.length;
+  }
+  const max = Math.max(...peaks, 1);
+  peaks.forEach((v, i) => { const y = Math.max(3, v / max * h); g.fillRect(i * 5, (h - y) / 2, 3, y); });
+}
+
+function say(msg, err) { $('status').textContent = msg; $('status').className = err ? 'err' : ''; }
+function explain(e) {
+  if (e instanceof TypeError) return 'เชื่อมต่อไม่ได้ ตรวจอินเทอร์เน็ตแล้วลองใหม่';
+  if (/API key not valid/i.test(e.message)) return 'API key ไม่ถูกต้อง กดปุ่ม API key เพื่อแก้';
+  if (e.status === 403) return 'Google ไม่อนุญาต key นี้ ตรวจว่าเปิด Text-to-Speech API และ Billing แล้ว และ key อนุญาตเว็บนี้: ' + e.message;
+  if (e.status === 429) return 'เรียกถี่เกินไปหรือโควตาเต็ม รอสักครู่แล้วลองใหม่';
+  return e.message;
+}
+function count() { $('count').textContent = $('text').value.trim().length.toLocaleString('th-TH') + ' ตัวอักษร'; }
+function rate() { $('rateOut').textContent = Number($('rate').value).toFixed(2) + '×'; }
+
+async function loadVoices() {
+  if (!key) return;
+  const { voices = [] } = await call('voices?languageCode=th-TH');
+  // แสดงเฉพาะ Neural2 และ Standard เพราะรุ่นอื่นรับค่าความเร็วหรือคิดราคาต่างกัน
+  const list = voices.filter(v => /Neural2|Standard/.test(v.name));
+  if (!list.length) return;
+  const sex = { FEMALE: 'หญิง', MALE: 'ชาย' }, want = store.get('voice') || 'th-TH-Neural2-C';
+  $('voice').replaceChildren(...list.map(v =>
+    new Option(`${v.name.replace('th-TH-', '')} ${sex[v.ssmlGender] || ''}`, v.name, false, v.name === want)));
+}
+
+$('go').onclick = async () => {
+  if (!key) { $('keybox').hidden = false; $('apiKey').focus(); return say('ใส่ API key ก่อน', true); }
+  $('go').disabled = true; $('result').hidden = true; $('player').pause();
+  try {
+    const chunks = split($('text').value), parts = [];
+    if (!chunks.length) throw new Error('ยังไม่มีข้อความ');
+    for (const [i, c] of chunks.entries()) {
+      say(`กำลังสร้างเสียง ${i + 1}/${chunks.length}`);
+      parts.push(...await synth(c, $('voice').value, Number($('rate').value)));
+    }
+    say('กำลังทำไฟล์ MP3');
+    const d = new Date(), z = n => String(n).padStart(2, '0');
+    const name = `tts-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}.mp3`;
+    file = new File([await encode(parts)], name, { type: 'audio/mpeg' });
+    URL.revokeObjectURL(url); url = URL.createObjectURL(file);
+    $('player').src = $('download').href = url; $('download').download = name;
+    $('share').hidden = !navigator.canShare?.({ files: [file] });
+    $('result').hidden = false; draw(parts); say('เสร็จแล้ว');
+    $('result').scrollIntoView({ block: 'nearest' });
+  } catch (e) { say(explain(e), true); }
+  $('go').disabled = false;
+};
+$('share').onclick = () => navigator.share({ files: [file] }).catch(e => { if (e.name !== 'AbortError') say('แชร์ไม่ได้ ใช้ปุ่มดาวน์โหลดแทน', true); });
+$('keyBtn').onclick = () => { $('keybox').hidden = !$('keybox').hidden; };
+$('keybox').onsubmit = async ev => {
+  ev.preventDefault();
+  const v = $('apiKey').value.trim(); if (!v) return;
+  const old = key; key = v; say('กำลังตรวจ key');
+  try { await loadVoices(); store.set('key', key); $('apiKey').value = ''; $('keybox').hidden = true; say('บันทึก key แล้ว'); }
+  catch (e) { key = old; say(explain(e), true); }
+};
+$('clearKey').onclick = () => { key = ''; store.set('key', ''); $('apiKey').value = ''; say('ลบ key ออกจากเครื่องนี้แล้ว'); };
+$('text').oninput = () => { store.set('text', $('text').value); count(); };
+$('clearText').onclick = () => { $('text').value = ''; store.set('text', ''); count(); $('text').focus(); };
+$('voice').onchange = () => store.set('voice', $('voice').value);
+$('rate').oninput = () => { store.set('rate', $('rate').value); rate(); };
+
+$('text').value = store.get('text'); $('rate').value = store.get('rate') || 1;
+count(); rate(); $('keybox').hidden = !!key;
+loadVoices().catch(e => say(explain(e), true));
+}
+</script>
+</body>
+</html>
