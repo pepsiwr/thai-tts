@@ -33,6 +33,7 @@ button:disabled{opacity:.55;cursor:default}
 #keybox{background:var(--field);border-radius:14px;padding:16px;margin-bottom:20px}
 #keybox input{background:var(--bg);margin:6px 0 12px}
 #keybox .grid{margin:0}
+.check{display:flex;align-items:center;gap:10px;min-height:44px;margin:0 0 16px}.check input{width:22px;height:22px;min-height:0;padding:0;accent-color:var(--red)}
 #result canvas{display:block;width:100%;height:96px}
 #result audio{width:100%;margin:12px 0}
 small{color:var(--soft);font-size:14px}
@@ -59,6 +60,7 @@ small{color:var(--soft);font-size:14px}
     <div><label for="rate">ความเร็ว <span id="rateOut"></span></label><input id="rate" type="range" min="0.7" max="1.4" step="0.05" value="1"></div>
   </div>
 
+  <label class="check"><input id="pause" type="checkbox" checked>เว้นจังหวะตามย่อหน้าและประโยค</label>
   <button id="go" class="go" type="button">สร้างเสียง</button>
   <p id="status" role="status"></p>
 
@@ -125,6 +127,15 @@ function split(text, limit = MAX_BYTES) {
   return out;
 }
 
+// ใส่แท็กเว้นจังหวะ: ขึ้นย่อหน้าเว้นนาน ขึ้นบรรทัดเว้นกลาง จบประโยคเว้นสั้น
+const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function ssml(text) {
+  const body = esc(text.replace(/\r/g, ''))
+    .replace(/\n+/g, m => m.length > 1 ? '<break time="700ms"/>' : '<break time="350ms"/>')
+    .replace(/([.!?…])(\s+)/g, '$1<break time="250ms"/>$2');
+  return `<speak>${body}</speak>`;
+}
+
 // อ่าน PCM จาก WAV ที่ Google ส่งกลับ
 function pcm(base64) {
   const b = Uint8Array.from(atob(base64), c => c.charCodeAt(0)), v = new DataView(b.buffer);
@@ -139,12 +150,25 @@ function pcm(base64) {
   throw new Error('อ่านไฟล์เสียงจาก Google ไม่ได้');
 }
 
+function request(input, voice, speakingRate) {
+  return call('text:synthesize', {
+    input,
+    voice: { languageCode: 'th-TH', name: voice },
+    audioConfig: { audioEncoding: 'LINEAR16', sampleRateHertz: SAMPLE_RATE, speakingRate },
+  });
+}
+
 async function synth(text, voice, speakingRate) {
   try {
-    const r = await call('text:synthesize', {
-      input: { text }, voice: { languageCode: 'th-TH', name: voice },
-      audioConfig: { audioEncoding: 'LINEAR16', sampleRateHertz: SAMPLE_RATE, speakingRate },
-    });
+    const s = $('pause').checked ? ssml(text) : '';
+    let r;
+    try {
+      r = await request(s && bytes(s) <= 4900 ? { ssml: s } : { text }, voice, speakingRate);
+    } catch (e) {
+      // เสียงบางกลุ่มไม่รองรับ SSML: ส่งเป็นข้อความธรรมดาแทน
+      if (!s || e.status !== 400 || /too long/i.test(e.message)) throw e;
+      r = await request({ text }, voice, speakingRate);
+    }
     return [pcm(r.audioContent)];
   } catch (e) {
     // ประโยคไทยที่ไม่มีเครื่องหมายจบอาจยาวเกินที่ API รับ: แบ่งครึ่งแล้วลองใหม่
@@ -208,7 +232,8 @@ $('go').onclick = async () => {
   if (!key) { $('keybox').hidden = false; $('apiKey').focus(); return say('ใส่ API key ก่อน', true); }
   $('go').disabled = true; $('result').hidden = true; $('player').pause();
   try {
-    const chunks = split($('text').value), parts = [];
+    // เว้นจังหวะเพิ่มตัวอักษรให้ SSML จึงแบ่งท่อนเล็กลงเพื่อให้ยังอยู่ในขีดจำกัด
+    const chunks = split($('text').value, $('pause').checked ? 2400 : MAX_BYTES), parts = [];
     if (!chunks.length) throw new Error('ยังไม่มีข้อความ');
     for (const [i, c] of chunks.entries()) {
       say(`กำลังสร้างเสียง ${i + 1}/${chunks.length}`);
@@ -240,6 +265,8 @@ $('text').oninput = () => { store.set('text', $('text').value); count(); };
 $('clearText').onclick = () => { $('text').value = ''; store.set('text', ''); count(); $('text').focus(); };
 $('voice').onchange = () => store.set('voice', $('voice').value);
 $('rate').oninput = () => { store.set('rate', $('rate').value); rate(); };
+$('pause').checked = store.get('pause') !== 'off';
+$('pause').onchange = () => store.set('pause', $('pause').checked ? '' : 'off');
 
 $('text').value = store.get('text'); $('rate').value = store.get('rate') || 1;
 count(); rate(); $('keybox').hidden = !!key;
