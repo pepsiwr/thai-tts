@@ -196,8 +196,8 @@ function rate() { $('rateOut').textContent = Number($('rate').value).toFixed(2) 
 async function loadVoices() {
   if (!key) return;
   const { voices = [] } = await call('voices?languageCode=th-TH');
-  // แสดงเฉพาะ Neural2 และ Standard เพราะรุ่นอื่นรับค่าความเร็วหรือคิดราคาต่างกัน
-  const list = voices.filter(v => /Neural2|Standard/.test(v.name));
+  // แสดง Neural2, Standard และ Chirp3-HD (มีเสียงชาย); ตรวจโควตาฟรีของ Chirp3-HD ใน Pricing ก่อนใช้
+  const list = voices.filter(v => /Neural2|Standard|Chirp3-HD/.test(v.name));
   if (!list.length) return;
   const sex = { FEMALE: 'หญิง', MALE: 'ชาย' }, want = store.get('voice') || 'th-TH-Neural2-C';
   $('voice').replaceChildren(...list.map(v =>
